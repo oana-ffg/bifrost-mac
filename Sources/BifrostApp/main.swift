@@ -99,10 +99,9 @@ final class Server {
                             let (name, params) = try Wire.request(request); method = name
                             let result = try self.service.handle(name, params: params)
                             try client.send(Wire.success(result), timeout: 5)
-                            let count = (result as? [String: Any])?["events"] as? [Any]
-                            self.service.access.append(pid: client.peerPID, method: method, success: true, count: count?.count)
+                            self.service.access.append(pid: client.peerPID, method: method, success: true)
                         } catch {
-                            self.service.access.append(pid: client.peerPID, method: method, success: false, count: nil)
+                            self.service.access.append(pid: client.peerPID, method: method, success: false)
                             do { try client.send(Wire.failure(error), timeout: 1) }
                             catch { NSLog("Bifrost response delivery failed for peer %d: %@", client.peerPID, error.localizedDescription) }
                         }
@@ -115,44 +114,22 @@ final class Server {
 
 final class Delegate: NSObject, NSApplicationDelegate {
     lazy var service = Service { [weak self] in self?.settings() }
-    var server: Server?
     var settingsWindow: NSWindow?
     var diagnosticsWindow: NSWindow?
-    private var statusItem: NSStatusItem?
     @MainActor private lazy var reportWindow = IssueReportWindow(model: IssueReportModel(
         appVersion: Wire.appVersion, os: ReportDiagnostics.os
     ) { [weak self] in
         let cli = Bundle.main.executableURL?.deletingLastPathComponent().appendingPathComponent("bifrost")
         return ReportDiagnostics.render(
             appVersion: Wire.appVersion, calendar: CalendarService.permissionState,
-            serverListening: self?.server != nil,
             cliExecutable: cli.map { FileManager.default.isExecutableFile(atPath: $0.path) } ?? false,
             recentAccess: self?.service.access.read() ?? []
         )
     })
     func applicationDidFinishLaunching(_ notification: Notification) {
         do {
-            let server = try Server(service: service)
-            self.server = server
-            server.start()
-            installStatusMenu()
+            try Server(service: service).start()
         } catch { alert("Bifrost could not start", error.localizedDescription); NSApp.terminate(nil) }
-    }
-    private func installStatusMenu() {
-        let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
-        if let image = NSImage(systemSymbolName: "link", accessibilityDescription: "Bifrost") {
-            item.button?.image = image
-        } else {
-            item.button?.title = "Bifrost"
-        }
-        item.button?.toolTip = "Bifrost"
-        let menu = NSMenu()
-        for (title, action) in [("Settings…", #selector(settings)), ("Report Issue…", #selector(reportIssue)),
-                                ("Quit Bifrost", #selector(quit))] {
-            menu.addItem(withTitle: title, action: action, keyEquivalent: "").target = self
-        }
-        item.menu = menu
-        statusItem = item
     }
     @MainActor @objc func reportIssue() { reportWindow.show() }
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {

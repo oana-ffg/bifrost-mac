@@ -14,7 +14,7 @@ The companion is useful independently of an upstream T3 packaging fix: it owns n
 
 A Unix socket under the user's private `.bifrost/run` directory provides the local interface. The directory is mode 0700 and socket mode 0600. Both ends check peer UID. The app holds a lifetime file lock, checks ownership/type before removing stale sockets, and removes only its own socket inode. Framing, deadlines and concurrency are bounded. A disconnected client is a connection failure and does not terminate the service.
 
-Any same-user process that can reach this socket can use its exposed read capabilities. This is a deliberate trust boundary, not protection against arbitrary code already running as the user. There is no TCP listener and no arbitrary command or script execution API. The in-memory recent-access log contains only timestamp, peer PID, method, success and result count; it never stores event contents. It is limited to 40 entries.
+Any same-user process that can reach this socket can use its exposed read capabilities. This is a deliberate trust boundary, not protection against arbitrary code already running as the user. There is no TCP listener and no arbitrary command or script execution API. The in-memory recent-access log keeps up to 40 entries with timestamp, peer PID, method and outcome. Issue report diagnostics show only the timestamp, allowlisted method and outcome.
 
 ## Calendar behavior
 

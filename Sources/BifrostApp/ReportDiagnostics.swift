@@ -16,16 +16,15 @@ final class AccessLog {
         let pid: Int32
         let method: String
         let success: Bool
-        let count: Int?
     }
 
     private let lock = NSLock()
     private var entries: [Entry] = []
 
-    func append(pid: Int32, method: String, success: Bool, count: Int?) {
+    func append(pid: Int32, method: String, success: Bool) {
         lock.lock()
         defer { lock.unlock() }
-        entries.append(Entry(time: .now, pid: pid, method: method, success: success, count: count))
+        entries.append(Entry(time: .now, pid: pid, method: method, success: success))
         entries = Array(entries.suffix(40))
     }
 
@@ -38,12 +37,10 @@ final class AccessLog {
     func localDiagnostics() -> [[String: Any]] {
         let formatter = ISO8601DateFormatter()
         return read().map { entry in
-            var fields: [String: Any] = [
+            [
                 "time": formatter.string(from: entry.time), "pid": entry.pid,
                 "method": entry.method, "success": entry.success
             ]
-            fields["count"] = entry.count
-            return fields
         }
     }
 }
@@ -64,7 +61,7 @@ enum ReportDiagnostics {
         #endif
     }
 
-    static func render(appVersion: String, calendar: CalendarService.Permission, serverListening: Bool,
+    static func render(appVersion: String, calendar: CalendarService.Permission,
                        cliExecutable: Bool, recentAccess: [AccessLog.Entry]) -> String {
         let version = appVersion.range(of: #"\A[vV]?[0-9][0-9a-zA-Z.+-]{0,62}\z"#, options: .regularExpression) == nil
             ? "unknown" : appVersion
@@ -74,7 +71,6 @@ enum ReportDiagnostics {
             "Operating system: \(os)",
             "Architecture: \(architecture)",
             "Calendar permission: \(calendar.rawValue)",
-            "Local server: \(serverListening ? "listening" : "unavailable")",
             "Bundled CLI: \(cliExecutable ? "executable present" : "executable unavailable")",
             "",
             "Recent local access outcomes"
@@ -83,8 +79,7 @@ enum ReportDiagnostics {
             // Local clients can provide arbitrary method strings. Only render fixed names.
             let method = BridgeMethod(rawValue: entry.method)?.rawValue ?? "unknown"
             let outcome = entry.success ? "success" : "failure"
-            let count = entry.count.map { " count=\($0)" } ?? ""
-            lines.append("\(formatter.string(from: entry.time)) \(method) \(outcome)\(count)")
+            lines.append("\(formatter.string(from: entry.time)) \(method) \(outcome)")
         }
         if recentAccess.isEmpty { lines.append("No recent requests.") }
         return lines.joined(separator: "\n")

@@ -8,7 +8,7 @@ enum IssueIntakeError: LocalizedError, Equatable {
     case idConflict
     case tooLarge
     case rateLimited(Date)
-    case duplicate(Date?)
+    case duplicate
     case deliveryFailed(Date)
     case unavailable(Date?)
     case unsupportedMediaType
@@ -20,7 +20,7 @@ enum IssueIntakeError: LocalizedError, Equatable {
     var retryDate: Date? {
         switch self {
         case .pending(let date), .rateLimited(let date), .deliveryFailed(let date): return date
-        case .duplicate(let date), .unavailable(let date): return date
+        case .unavailable(let date): return date
         default: return nil
         }
     }
@@ -36,7 +36,7 @@ enum IssueIntakeError: LocalizedError, Equatable {
         case .duplicate: return "An identical report was recently submitted or is still being delivered."
         case .deliveryFailed: return "The reporting service couldn’t deliver your report. Try again after the wait."
         case .unavailable: return "The reporting service is temporarily unavailable. Try again later."
-        case .unsupportedMediaType: return "The reporting service rejected the report format. Use Copy Report or GitHub Issues."
+        case .unsupportedMediaType: return "The reporting service rejected the report format. You can copy the report and post it to public GitHub Issues."
         case .invalidResponse: return "The reporting service returned an unexpected response. Try again later."
         case .network: return "Bifrost couldn’t reach the reporting service. Check your connection and try again."
         case .cancelled: return "Submission cancelled. You can retry with the same report ID."
@@ -56,8 +56,7 @@ enum IssueProofOfWork {
         return bytes.dropFirst(wholeBytes).first.map { $0 >> (8 - remainingBits) == 0 } ?? false
     }
 
-    static func solve(token: String, difficulty: Int, deadline: Date,
-                      now: @escaping @Sendable () -> Date = { .now }) async throws -> String? {
+    static func solve(token: String, difficulty: Int, withinDeadline: @escaping @Sendable () -> Bool) async throws -> String? {
         guard (0...24).contains(difficulty) else { throw IssueIntakeError.invalidResponse }
         try Task.checkCancellation()
         let worker = Task.detached(priority: .userInitiated) { () throws -> String? in
@@ -67,7 +66,7 @@ enum IssueProofOfWork {
             while true {
                 if candidate.isMultiple(of: 1024) {
                     try Task.checkCancellation()
-                    guard now() < deadline else { return nil }
+                    guard withinDeadline() else { return nil }
                 }
                 let nonce = String(candidate)
                 if difficulty == 0 { return nonce }
@@ -138,6 +137,7 @@ struct IssueIntakeClient {
     func submit(_ details: IssueReportDetails, reportID: UUID, retryDeadline: Date) async throws {
         var refreshedExpiredChallenge = false
         var retriedInvalidChallenge = false
+        let clock = ContinuousClock()
 
         while true {
             try Task.checkCancellation()
@@ -145,6 +145,7 @@ struct IssueIntakeClient {
             let challengeRequest = URLRequest(url: Self.baseURL.appendingPathComponent("v1/challenge"),
                                               cachePolicy: .reloadIgnoringLocalCacheData)
             let (challengeData, challengeResponse) = try await send(challengeRequest)
+            let receivedAt = clock.now
             guard challengeResponse.statusCode == 200 else {
                 throw failure(challengeResponse, data: challengeData)
             }
@@ -153,11 +154,18 @@ struct IssueIntakeClient {
                   (0...24).contains(challenge.difficulty),
                   let expiry = Self.isoDate(challenge.expiresAt) else { throw IssueIntakeError.invalidResponse }
 
-            let nonce = try await IssueProofOfWork.solve(token: challenge.token, difficulty: challenge.difficulty,
-                                                         deadline: min(expiry, retryDeadline), now: now)
+            // Estimate lifetime on the server's clock, then measure elapsed time locally.
+            // Leave time for Date rounding and network transit. Without a Date header,
+            // use 4m30s of the five-minute lifetime.
+            let serverDate = challengeResponse.value(forHTTPHeaderField: "Date").flatMap(Self.httpDate)
+            let lifetime = serverDate.map { expiry.timeIntervalSince($0) - 5 } ?? 270
+            let challengeDeadline = receivedAt.advanced(by: .seconds(lifetime))
+            let nonce = try await IssueProofOfWork.solve(token: challenge.token, difficulty: challenge.difficulty) { [now] in
+                clock.now < challengeDeadline && now() < retryDeadline
+            }
             try Task.checkCancellation()
             guard now() < retryDeadline else { throw IssueIntakeError.retryWindowExpired }
-            guard let nonce, now() < expiry else {
+            guard let nonce, clock.now < challengeDeadline else {
                 guard !refreshedExpiredChallenge else { throw IssueIntakeError.invalidChallenge }
                 refreshedExpiredChallenge = true
                 continue
@@ -171,7 +179,7 @@ struct IssueIntakeClient {
             switch response.statusCode {
             case 200, 201:
                 guard let reply = try? JSONDecoder().decode(Reply.self, from: data),
-                      reply.ok, reply.reportId == reportID.uuidString,
+                      reply.ok, reply.reportId?.lowercased() == reportID.uuidString.lowercased(),
                       response.statusCode == 201 || reply.duplicate == true else { throw IssueIntakeError.invalidResponse }
                 return
             default:
@@ -206,13 +214,13 @@ struct IssueIntakeClient {
                                    seconds: reply?.retryAfterSeconds, now: receivedAt)
         switch (response.statusCode, reply?.error) {
         case (400, "invalid_challenge"): return .invalidChallenge
-        case (400, "invalid_report"), (400, "invalid_json"):
+        case (400, _):
             return .invalidDetails("The service couldn’t accept these details. Check the fields and try again.")
         case (409, "report_pending"): return .pending(retry ?? receivedAt.addingTimeInterval(30))
         case (409, "report_id_conflict"): return .idConflict
         case (413, _): return .tooLarge
         case (415, _): return .unsupportedMediaType
-        case (429, "duplicate_report"): return .duplicate(retry)
+        case (429, "duplicate_report"): return .duplicate
         case (429, _): return .rateLimited(retry ?? receivedAt.addingTimeInterval(60))
         case (502, _): return .deliveryFailed(retry ?? receivedAt.addingTimeInterval(30))
         case (503, _): return .unavailable(retry)
@@ -232,12 +240,16 @@ struct IssueIntakeClient {
         if let header {
             let value = header.trimmingCharacters(in: .whitespaces)
             if let delay = Int(value), delay >= 0 { return now.addingTimeInterval(TimeInterval(delay)) }
-            let formatter = DateFormatter()
-            formatter.locale = Locale(identifier: "en_US_POSIX")
-            formatter.timeZone = TimeZone(secondsFromGMT: 0)
-            formatter.dateFormat = "EEE, dd MMM yyyy HH:mm:ss 'GMT'"
-            if let date = formatter.date(from: value) { return max(now, date) }
+            if let date = httpDate(value) { return max(now, date) }
         }
         return seconds.flatMap { $0 >= 0 ? now.addingTimeInterval(TimeInterval($0)) : nil }
+    }
+
+    private static func httpDate(_ value: String) -> Date? {
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.timeZone = TimeZone(secondsFromGMT: 0)
+        formatter.dateFormat = "EEE, dd MMM yyyy HH:mm:ss 'GMT'"
+        return formatter.date(from: value)
     }
 }

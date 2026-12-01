@@ -60,6 +60,9 @@ private struct IssueReportForm: View {
                     Toggle("Include diagnostic logs", isOn: Binding(
                         get: { model.draft.includeLogs }, set: model.setDiagnostics
                     ))
+                    Text("Reports include the Bifrost and macOS versions even when logs are off.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
                     if let preview = model.draft.diagnostics {
                         GroupBox("Diagnostics preview") {
                             ScrollView([.vertical, .horizontal]) {
@@ -94,27 +97,29 @@ private struct IssueReportForm: View {
     }
 
     private func controls(attempt: IssueReportAttempts.Attempt?, retry: Date?, now: Date) -> some View {
-        let submitted = attempt?.outcome == .submitted
+        let outcome = attempt?.outcome
+        let offersNewReport = outcome?.offersNewReport == true
+        let allowsRetry = outcome?.allowsRetry != false
         let expired = attempt.map { $0.deadline <= now } ?? false
-        let conflict = attempt?.outcome == .failed(.idConflict)
+        let conflict = outcome == .failed(.idConflict)
         let waiting = retry.map { $0 > now } ?? false
 
         return VStack(alignment: .leading, spacing: 8) {
             if model.isSubmitting {
                 ProgressView("Submitting report…").controlSize(.small)
-            } else if submitted, let attempt {
+            } else if outcome == .submitted, let attempt {
                 Text("Report submitted. ID: \(attempt.id.uuidString)")
                     .textSelection(.enabled)
-            } else if expired {
+            } else if expired, allowsRetry || conflict {
                 status(IssueIntakeError.retryWindowExpired.localizedDescription)
             } else if let error = model.formError {
                 status(error)
-            } else if case .failed(let error) = attempt?.outcome {
+            } else if case .failed(let error) = outcome {
                 status(error.localizedDescription)
             } else if waiting {
                 Text("The reporting service is limiting requests.")
             }
-            if waiting, !submitted, !expired, let retry {
+            if waiting, allowsRetry, !expired, let retry {
                 Text("Retry available \(retry.formatted(date: .abbreviated, time: .standard)).")
                     .foregroundStyle(.secondary)
             }
@@ -123,18 +128,23 @@ private struct IssueReportForm: View {
                 if let preview = model.draft.diagnostics {
                     Button("Copy Diagnostics") { copy(preview) }
                 }
-                Button("Open GitHub Issues") { NSWorkspace.shared.open(Self.issuesURL) }
+                Button("Open Public GitHub Issues") { NSWorkspace.shared.open(Self.issuesURL) }
+            }
+            Text("GitHub Issues are public.")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+            HStack {
                 Spacer()
                 if model.isSubmitting {
                     Button("Cancel", action: model.cancel)
-                } else if submitted {
+                } else if offersNewReport {
                     Button("New Report", action: model.startNewReport)
                 } else if conflict && !expired {
                     Button("Use New Report ID", action: model.allowSeparateReport)
                 } else {
                     Button(attempt == nil ? "Submit Report" : "Retry", action: model.submit)
                         .keyboardShortcut(.defaultAction)
-                        .disabled(waiting || expired)
+                        .disabled(!allowsRetry || waiting || expired)
                 }
             }
         }

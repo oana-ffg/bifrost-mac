@@ -14,7 +14,7 @@ struct IssueReportDraft {
 
     func validated(appVersion: String, os: String) throws -> IssueReportDetails {
         let version = try Self.line(appVersion, limit: 64, error: "Bifrost’s version is invalid.")
-        let unprefixedVersion = String(version.drop(while: { $0 == "v" || $0 == "V" }))
+        let unprefixedVersion = Self.withoutVersionPrefix(version)
         guard !unprefixedVersion.isEmpty else { throw IssueIntakeError.invalidDetails("Bifrost’s version is missing.") }
 
         let system = try Self.line(os, limit: 120, error: "The macOS version is invalid.")
@@ -46,7 +46,7 @@ struct IssueReportDraft {
     func copiedReport(appVersion: String, os: String, reportID: UUID) -> String {
         """
         Project: \(IssueReportDetails.project)
-        Version: \(appVersion)
+        Version: \(Self.withoutVersionPrefix(Self.trim(appVersion)))
         OS: \(os)
         Report ID: \(reportID.uuidString)
         Summary: \(summary)
@@ -62,9 +62,14 @@ struct IssueReportDraft {
         value.trimmingCharacters(in: whitespace)
     }
 
+    private static func withoutVersionPrefix(_ version: String) -> String {
+        guard version.first == "v" || version.first == "V" else { return version }
+        return String(version.dropFirst())
+    }
+
     private static func line(_ value: String, limit: Int, error: String) throws -> String {
         let trimmed = trim(value)
-        guard !value.utf8.contains(10), !value.utf8.contains(13), trimmed.utf16.count <= limit else {
+        guard !trimmed.utf8.contains(10), !trimmed.utf8.contains(13), trimmed.utf16.count <= limit else {
             throw IssueIntakeError.invalidDetails(error)
         }
         return trimmed

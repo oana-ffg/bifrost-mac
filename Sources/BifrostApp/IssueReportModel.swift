@@ -5,6 +5,22 @@ struct IssueReportAttempts {
     enum Outcome: Equatable {
         case submitted
         case failed(IssueIntakeError)
+
+        var offersNewReport: Bool {
+            switch self {
+            case .submitted, .failed(.duplicate): return true
+            default: return false
+            }
+        }
+
+        var allowsRetry: Bool {
+            switch self {
+            case .submitted, .failed(.duplicate), .failed(.idConflict), .failed(.retryWindowExpired),
+                 .failed(.invalidDetails), .failed(.tooLarge), .failed(.unsupportedMediaType):
+                return false
+            default: return true
+            }
+        }
     }
 
     struct Attempt {
@@ -50,7 +66,10 @@ struct IssueReportAttempts {
 @MainActor
 final class IssueReportModel: ObservableObject {
     @Published var draft = IssueReportDraft() {
-        didSet { formError = nil }
+        didSet {
+            validatedDraft = validateDraft()
+            formError = nil
+        }
     }
     @Published private(set) var attempts = IssueReportAttempts()
     @Published private(set) var isSubmitting = false
@@ -58,20 +77,28 @@ final class IssueReportModel: ObservableObject {
 
     private let client: IssueIntakeClient
     private let diagnostics: () -> String
+    private let now: () -> Date
     private var submission: Task<Void, Never>?
-    private var identity: Data? {
-        guard let details = try? draft.validated(appVersion: appVersion, os: os) else { return nil }
-        return try? details.identity()
-    }
+    private lazy var validatedDraft = validateDraft()
+    private var identity: Data? { (try? validatedDraft.get())?.identity }
 
-    let appVersion: String
-    let os: String
+    private let appVersion: String
+    private let os: String
 
-    init(appVersion: String, os: String, client: IssueIntakeClient = IssueIntakeClient(), diagnostics: @escaping () -> String) {
+    init(appVersion: String, os: String, client: IssueIntakeClient = IssueIntakeClient(),
+         now: @escaping () -> Date = { .now }, diagnostics: @escaping () -> String) {
         self.appVersion = appVersion
         self.os = os
         self.client = client
+        self.now = now
         self.diagnostics = diagnostics
+    }
+
+    private func validateDraft() -> Result<(details: IssueReportDetails, identity: Data), Error> {
+        Result {
+            let details = try draft.validated(appVersion: appVersion, os: os)
+            return (details, try details.identity())
+        }
     }
 
     var attempt: IssueReportAttempts.Attempt? { attempts[identity] }
@@ -95,13 +122,12 @@ final class IssueReportModel: ObservableObject {
     func submit() {
         guard !isSubmitting else { return }
         do {
-            let details = try draft.validated(appVersion: appVersion, os: os)
-            let identity = try details.identity()
-            let now = Date.now
+            let (details, identity) = try validatedDraft.get()
+            let now = now()
             let previous = attempts[identity]
-            guard previous?.outcome != .submitted, previous?.outcome != .failed(.idConflict),
-                  attempts.retryDate(for: previous).map({ $0 <= now }) ?? true else { return }
+            guard previous?.outcome?.allowsRetry != false else { return }
             if let previous, now >= previous.deadline { throw IssueIntakeError.retryWindowExpired }
+            guard attempts.retryDate(for: previous).map({ $0 <= now }) ?? true else { return }
 
             let attempt = attempts.begin(identity, now: now)
             formError = nil

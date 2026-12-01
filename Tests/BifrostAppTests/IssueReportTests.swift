@@ -41,10 +41,10 @@ final class IssueReportTests: XCTestCase {
     func testValidationAndPrivateFallbackFields() throws {
         var draft = IssueReportDraft()
         XCTAssertThrowsError(try json(draft))
-        draft.summary = " Calendar access "
+        draft.summary = " Calendar access \r\n"
         draft.message = "First line\nSecond line"
         let email = "reply+calendar" + "@" + "example.test"
-        draft.replyTo = " " + email + " "
+        draft.replyTo = " " + email + " \r\n"
         draft.setDiagnostics(true) { "Private reviewed logs" }
         let payload = try json(draft)
         XCTAssertEqual(payload["summary"] as? String, "Calendar access")
@@ -57,7 +57,7 @@ final class IssueReportTests: XCTestCase {
         XCTAssertFalse(copy.contains(email))
         XCTAssertFalse(copy.contains("Private reviewed logs"))
 
-        for invalid in ["Jane <" + email + ">", email + "," + email, email + "\r\n", "é" + email,
+        for invalid in ["Jane <" + email + ">", email + "," + email, "bad\r\n" + email, "é" + email,
                         String(repeating: "a", count: 65) + "@" + "example.test"] {
             draft.replyTo = invalid
             XCTAssertThrowsError(try json(draft), invalid)
@@ -73,6 +73,17 @@ final class IssueReportTests: XCTestCase {
         draft.summary = ""
         draft.message += "a"
         XCTAssertThrowsError(try json(draft))
+    }
+
+    func testCopiedAndSubmittedVersionsRemoveAtMostOnePrefix() throws {
+        var draft = IssueReportDraft()
+        draft.message = "Issue details"
+        for (input, expected) in [("0.1.2", "0.1.2"), (" v0.1.2 ", "0.1.2"), ("Vv0.1.2", "v0.1.2")] {
+            let details = try draft.validated(appVersion: input, os: "macOS 14.0.0")
+            XCTAssertEqual(details.appVersion, expected)
+            let copy = draft.copiedReport(appVersion: input, os: "macOS 14.0.0", reportID: reportID)
+            XCTAssertEqual(copy.components(separatedBy: "\n").dropFirst().first, "Version: " + expected)
+        }
     }
 
     func testStrictUTF8LimitsIncludeJSONEscapingAndChallenge() throws {
@@ -99,33 +110,52 @@ final class IssueReportTests: XCTestCase {
     func testReviewedDiagnosticsOnlyContainAllowlistedFields() {
         let log = AccessLog()
         for _ in 0..<40 {
-            log.append(pid: 72_613, method: "calendar.events", success: true, count: 2)
+            log.append(pid: 72_613, method: "calendar.events", success: true)
         }
         let privateInput = ["Family Calendar", "Secret event", "Private notes", "Home address", "Attendee name",
                             "/" + "Users" + "/private/person", "Bearer sensitive-token"]
-        log.append(pid: 72_613, method: privateInput.joined(separator: " "), success: false, count: nil)
+        log.append(pid: 72_613, method: privateInput.joined(separator: " "), success: false)
 
         let entries = log.read()
-        let preview = ReportDiagnostics.render(appVersion: "0.1.2", calendar: .denied, serverListening: true,
+        XCTAssertEqual(entries.count, 40)
+        XCTAssertTrue(log.localDiagnostics().allSatisfy { Set($0.keys) == ["time", "pid", "method", "success"] })
+        let preview = ReportDiagnostics.render(appVersion: "0.1.2", calendar: .denied,
                                                cliExecutable: false, recentAccess: entries)
-        let header = [
+        #if arch(arm64)
+        let architecture = "arm64"
+        #elseif arch(x86_64)
+        let architecture = "x86_64"
+        #else
+        let architecture = "unknown"
+        #endif
+        let formatter = ISO8601DateFormatter()
+        var expected = [
             "Bifrost version: 0.1.2",
             "Operating system: " + ReportDiagnostics.os,
-            "Architecture: ",
+            "Architecture: " + architecture,
             "Calendar permission: denied",
-            "Local server: listening",
-            "Bundled CLI: executable unavailable"
+            "Bundled CLI: executable unavailable",
+            "",
+            "Recent local access outcomes"
         ]
-        for line in header { XCTAssertTrue(preview.contains(line), line) }
-        XCTAssertEqual(preview.components(separatedBy: "calendar.events success count=2").count - 1, 39)
-        XCTAssertEqual(preview.components(separatedBy: "\n").last,
-                       ISO8601DateFormatter().string(from: entries.last!.time) + " unknown failure")
-        for value in privateInput + ["72613", "pid"] { XCTAssertFalse(preview.contains(value), value) }
+        expected += entries.dropLast().map { formatter.string(from: $0.time) + " calendar.events success" }
+        if let last = entries.last {
+            expected.append(formatter.string(from: last.time) + " unknown failure")
+        }
+        XCTAssertEqual(preview, expected.joined(separator: "\n"))
 
         let unsafeVersion = ReportDiagnostics.render(appVersion: privateInput.joined(separator: " "), calendar: .unknown,
-                                                     serverListening: false, cliExecutable: false, recentAccess: [])
-        XCTAssertTrue(unsafeVersion.hasPrefix("Bifrost version: unknown\n"))
-        for value in privateInput { XCTAssertFalse(unsafeVersion.contains(value), value) }
+                                                     cliExecutable: true, recentAccess: [])
+        XCTAssertEqual(unsafeVersion, """
+        Bifrost version: unknown
+        Operating system: \(ReportDiagnostics.os)
+        Architecture: \(architecture)
+        Calendar permission: unknown
+        Bundled CLI: executable present
+
+        Recent local access outcomes
+        No recent requests.
+        """)
     }
 
     func testReportIdentityUsesExactDetailsAndPreservesRetryState() throws {

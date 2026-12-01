@@ -35,7 +35,7 @@ The installer requires the running app to be quit first. It archives a previous 
 
 ## Setup
 
-Bifrost runs in the menu bar without a Dock icon. Choose **Settings…** from the Bifrost menu, or run `/Applications/Bifrost.app/Contents/MacOS/bifrost settings`. Closing that window keeps the service running.
+Bifrost runs in the background without a menu-bar item or Dock icon. To open Bifrost Settings, run `/Applications/Bifrost.app/Contents/MacOS/bifrost settings` or reopen the running app from Applications. Closing Settings keeps the service running.
 
 Request Calendar access from the setup window, or run:
 
@@ -53,9 +53,9 @@ There is no supported command to silently grant macOS privacy permissions. After
 
 ## Report an issue
 
-Choose **Report Issue…** from the Bifrost menu bar item or Settings. Include a description and, if you want a reply, an email address. Diagnostic sharing is off by default. When you enable it, Bifrost shows the exact text that will be sent, limited to version, permissions, local health and recent access outcomes.
+Open Bifrost Settings and choose **Report Issue…**. Include a description and, if you want a reply, an email address. Reports always include the Bifrost and macOS versions. Diagnostic sharing is off by default. If you enable it, Bifrost previews the exact text it will send, including architecture, Calendar permission, bundled CLI availability and recent access outcomes.
 
-If a report fails, Bifrost keeps the form open so you can retry or use **Copy Report** and **Open GitHub Issues**. The report copy excludes your reply email and diagnostics. You can copy the reviewed diagnostics separately.
+If a report fails, Bifrost keeps the form open and explains what you can do next. You can use **Copy Report** and **Open Public GitHub Issues** to post manually. GitHub Issues are public. The report copy excludes your reply email and diagnostics. You can copy the reviewed diagnostics separately.
 
 ## Agent access
 
