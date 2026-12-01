@@ -4,18 +4,6 @@ import EventKit
 import ServiceManagement
 import Security
 
-final class AccessLog {
-    private let lock = NSLock()
-    private var entries: [[String: Any]] = []
-    func append(pid: Int32, method: String, success: Bool, count: Int?) {
-        lock.lock(); defer { lock.unlock() }
-        var entry: [String: Any] = ["time": ISO8601DateFormatter().string(from: Date()), "pid": pid, "method": method, "success": success]
-        if let count = count { entry["count"] = count }
-        entries.append(entry); entries = Array(entries.suffix(40))
-    }
-    func read() -> [[String: Any]] { lock.lock(); defer { lock.unlock() }; return entries }
-}
-
 final class Service {
     let calendar = CalendarService()
     let access = AccessLog()
@@ -43,24 +31,27 @@ final class Service {
                 "freshness": "local_sync_not_verified"]
     }
     func handle(_ method: String, params: [String: Any]) throws -> Any {
+        guard let method = BridgeMethod(rawValue: method) else {
+            throw BridgeError("unknown_method", "Unknown bridge method: \(method)")
+        }
         switch method {
-        case "status":
+        case .status:
             guard params.isEmpty else { throw BridgeError("invalid_arguments", "status takes no arguments.") }
             return status()
-        case "calendar.list":
+        case .calendarList:
             guard params.isEmpty else { throw BridgeError("invalid_arguments", "calendar.list takes no arguments.") }
             return try calendar.list()
-        case "calendar.events": return try calendar.events(params)
-        case "ui.open":
+        case .calendarEvents: return try calendar.events(params)
+        case .uiOpen:
             guard params.isEmpty else { throw BridgeError("invalid_arguments", "ui.open takes no arguments.") }
             DispatchQueue.main.async { self.openSettings() }
             return ["opened": true]
-        case "login.set":
+        case .loginSet:
             guard params.count == 1, let enabled = params["enabled"] as? Bool else { throw BridgeError("invalid_arguments", "enabled must be a boolean.") }
             if enabled { try SMAppService.mainApp.register() } else { try SMAppService.mainApp.unregister() }
             return status()
-        case "automation.check": return try AutomationService.check(params)
-        case "permissions.request":
+        case .automationCheck: return try AutomationService.check(params)
+        case .permissionsRequest:
             if params["capability"] as? String == "automation" {
                 guard params.count == 2 else { throw BridgeError("invalid_arguments", "Specify capability and target only.") }
                 return try AutomationService.check(["target": params["target"] ?? NSNull()], request: true)
@@ -79,7 +70,6 @@ final class Service {
             resultLock.lock(); let error = outcome; resultLock.unlock()
             if let error = error { throw error }
             return status()
-        default: throw BridgeError("unknown_method", "Unknown bridge method: \(method)")
         }
     }
 }
@@ -128,10 +118,43 @@ final class Delegate: NSObject, NSApplicationDelegate {
     var server: Server?
     var settingsWindow: NSWindow?
     var diagnosticsWindow: NSWindow?
+    private var statusItem: NSStatusItem?
+    @MainActor private lazy var reportWindow = IssueReportWindow(model: IssueReportModel(
+        appVersion: Wire.appVersion, os: ReportDiagnostics.os
+    ) { [weak self] in
+        let cli = Bundle.main.executableURL?.deletingLastPathComponent().appendingPathComponent("bifrost")
+        return ReportDiagnostics.render(
+            appVersion: Wire.appVersion, calendar: CalendarService.permissionState,
+            serverListening: self?.server != nil,
+            cliExecutable: cli.map { FileManager.default.isExecutableFile(atPath: $0.path) } ?? false,
+            recentAccess: self?.service.access.read() ?? []
+        )
+    })
     func applicationDidFinishLaunching(_ notification: Notification) {
-        do { server = try Server(service: service); server!.start() }
-        catch { alert("Bifrost could not start", error.localizedDescription); NSApp.terminate(nil) }
+        do {
+            let server = try Server(service: service)
+            self.server = server
+            server.start()
+            installStatusMenu()
+        } catch { alert("Bifrost could not start", error.localizedDescription); NSApp.terminate(nil) }
     }
+    private func installStatusMenu() {
+        let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
+        if let image = NSImage(systemSymbolName: "link", accessibilityDescription: "Bifrost") {
+            item.button?.image = image
+        } else {
+            item.button?.title = "Bifrost"
+        }
+        item.button?.toolTip = "Bifrost"
+        let menu = NSMenu()
+        for (title, action) in [("Settings…", #selector(settings)), ("Report Issue…", #selector(reportIssue)),
+                                ("Quit Bifrost", #selector(quit))] {
+            menu.addItem(withTitle: title, action: action, keyEquivalent: "").target = self
+        }
+        item.menu = menu
+        statusItem = item
+    }
+    @MainActor @objc func reportIssue() { reportWindow.show() }
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
         settings(); return true
     }
@@ -152,7 +175,7 @@ final class Delegate: NSObject, NSApplicationDelegate {
         for view in [title, explanation, calendar, login] { stack.addArrangedSubview(view) }
         let permissions = NSStackView(views: [button("Calendar Access…", #selector(grant)), button("App Automation…", #selector(automation))]); permissions.spacing = 10
         stack.addArrangedSubview(permissions)
-        let actions = NSStackView(views: [button(enabled ? "Disable Start at Login" : "Enable Start at Login", #selector(toggleLogin)), button("Diagnostics…", #selector(diagnostics)), button("Quit Bifrost", #selector(quit))]); actions.spacing = 10
+        let actions = NSStackView(views: [button(enabled ? "Disable Start at Login" : "Enable Start at Login", #selector(toggleLogin)), button("Diagnostics…", #selector(diagnostics)), button("Report Issue…", #selector(reportIssue)), button("Quit Bifrost", #selector(quit))]); actions.spacing = 10
         stack.addArrangedSubview(actions)
         content.addSubview(stack)
         NSLayoutConstraint.activate([stack.leadingAnchor.constraint(equalTo: content.leadingAnchor, constant: 24), stack.trailingAnchor.constraint(equalTo: content.trailingAnchor, constant: -24), stack.topAnchor.constraint(equalTo: content.topAnchor, constant: 24)])
@@ -187,7 +210,7 @@ final class Delegate: NSObject, NSApplicationDelegate {
     }
     @objc func diagnostics() {
         do {
-            let data = try JSONSerialization.data(withJSONObject: ["health": service.status(), "recentAccess": service.access.read()], options: [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes])
+            let data = try JSONSerialization.data(withJSONObject: ["health": service.status(), "recentAccess": service.access.localDiagnostics()], options: [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes])
             let text = NSTextView(frame: NSRect(x: 0, y: 0, width: 680, height: 500)); text.isEditable = false; text.isSelectable = true; text.font = .monospacedSystemFont(ofSize: 12, weight: .regular); text.string = String(decoding: data, as: UTF8.self)
             let scroll = NSScrollView(frame: text.frame); scroll.hasVerticalScroller = true; scroll.documentView = text; text.isVerticallyResizable = true; text.autoresizingMask = [.width]
             if diagnosticsWindow == nil { diagnosticsWindow = NSWindow(contentRect: scroll.frame, styleMask: [.titled, .closable, .resizable], backing: .buffered, defer: false); diagnosticsWindow?.title = "Bifrost Diagnostics"; diagnosticsWindow?.isReleasedWhenClosed = false; diagnosticsWindow?.center() }

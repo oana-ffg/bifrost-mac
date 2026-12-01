@@ -35,7 +35,7 @@ The installer requires the running app to be quit first. It archives a previous 
 
 ## Setup
 
-Bifrost runs without a menu-bar item or Dock icon. Run `/Applications/Bifrost.app/Contents/MacOS/bifrost settings` to open its setup window when needed. Closing that window keeps the service running.
+Bifrost runs in the menu bar without a Dock icon. Choose **Settings…** from the Bifrost menu, or run `/Applications/Bifrost.app/Contents/MacOS/bifrost settings`. Closing that window keeps the service running.
 
 Request Calendar access from the setup window, or run:
 
@@ -50,6 +50,12 @@ Approve the macOS prompt. If access was denied previously, review Bifrost in Sys
 `doctor` always outputs JSON; `--json` is accepted for command-line compatibility. It runs a real, bounded Calendar query. It exits nonzero on missing permission, absent calendar coverage, unstable ad hoc signing, a wrong running-app location, or a required login item that is not enabled. Zero events is fine when calendars were actually covered. Calendar data is the locally synced copy; server sync freshness is not verified.
 
 There is no supported command to silently grant macOS privacy permissions. After FileVault reboot, a user must log in before a user-session app can run.
+
+## Report an issue
+
+Choose **Report Issue…** from the Bifrost menu bar item or Settings. Include a description and, if you want a reply, an email address. Diagnostic sharing is off by default. When you enable it, Bifrost shows the exact text that will be sent, limited to version, permissions, local health and recent access outcomes.
+
+If a report fails, Bifrost keeps the form open so you can retry or use **Copy Report** and **Open GitHub Issues**. The report copy excludes your reply email and diagnostics. You can copy the reviewed diagnostics separately.
 
 ## Agent access
 

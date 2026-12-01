@@ -6,14 +6,21 @@ final class CalendarService {
     let store = EKEventStore()
     private var previousPermission: String?
     private let lock = NSLock()
-    static var permission: String {
+    enum Permission: String {
+        case authorized, restricted, denied, unknown
+        case notRequested = "not_requested"
+        case writeOnly = "write_only"
+    }
+
+    static var permission: String { permissionState.rawValue }
+    static var permissionState: Permission {
         switch EKEventStore.authorizationStatus(for: .event) {
-        case .fullAccess: return "authorized"
-        case .notDetermined: return "not_requested"
-        case .restricted: return "restricted"
-        case .denied: return "denied"
-        case .writeOnly: return "write_only"
-        @unknown default: return "unknown"
+        case .fullAccess: return .authorized
+        case .notDetermined: return .notRequested
+        case .restricted: return .restricted
+        case .denied: return .denied
+        case .writeOnly: return .writeOnly
+        @unknown default: return .unknown
         }
     }
     private func requirePermission() throws {
