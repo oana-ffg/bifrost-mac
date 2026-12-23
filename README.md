@@ -92,7 +92,9 @@ For CLI usage and event-query arguments, run the installed binary with `--help`.
 
 A signed-app test proved that macOS attributes an app-launched client to Bifrost, independently of T3. After macOS Automation access was explicitly authorized, the installed Computer History client returned `Sender process is not authenticated` from its read-only status call. The companion-launched path is therefore rejected by vendor authentication. The diagnostic route was removed; no proxy or identity workaround is shipped.
 
-T3 0.1.2 and the inspected upstream source still lack the Apple Events entitlement and usage description. [T3 issue #21282](https://github.com/pingdotgg/t3code/issues/21282) tracks the packaging defect. A corrected T3 build must preserve the normal Codex client ancestry, obtain its own Automation approval, and pass an actual Computer History status call before recovery can be claimed.
+T3 0.1.17 declares Apple Events access, which resolved [T3 issue #21282](https://github.com/pingdotgg/t3code/issues/21282), but Computer History has not been retested under it. Recovery still requires the normal Codex client ancestry, T3's own Automation approval, and a passing Computer History status call.
+
+T3 0.1.17 still cannot read Calendar directly. It has the Calendar usage descriptions but not the `com.apple.security.personal-information.calendars` entitlement, so macOS denies hosted commands without a prompt. [T3 issue #39178](https://github.com/pingdotgg/t3code/issues/39178) reported this and was closed as not planned.
 
 ## Development
 
