@@ -26,6 +26,14 @@ struct LegacyCalendar {
         calendar.startOfDay(for: calendar.date(byAdding: .day, value: days, to: date)!)
     }
 
+    /// The exclusive end of a range given by either its inclusive last day or its length.
+    static func rangeEnd(start: Date, lastDay: Date?, days: Int, in calendar: Calendar) throws -> Date {
+        if let lastDay, lastDay < start { throw BridgeError("invalid_range", "--end must be on or after --start.") }
+        let end = lastDay.map { startOfDay(1, after: $0, in: calendar) } ?? startOfDay(days, after: start, in: calendar)
+        guard end <= startOfDay(3660, after: start, in: calendar) else { throw BridgeError("invalid_range", "Use 1 through 3660 days per compatibility query.") }
+        return end
+    }
+
     private static func dayFormatter(_ calendar: Calendar) -> DateFormatter {
         let day = DateFormatter(); day.locale = Locale(identifier: "en_US_POSIX")
         day.calendar = calendar; day.timeZone = calendar.timeZone; day.dateFormat = "yyyy-MM-dd"
@@ -66,10 +74,7 @@ struct LegacyCalendar {
         }
         let now = Date(), today = calendar.startOfDay(for: now)
         let start = try startText.map(parse) ?? today
-        let inclusiveEnd = try endText.map(parse)
-        guard inclusiveEnd == nil || inclusiveEnd! >= start else { throw BridgeError("invalid_range", "--end must be on or after --start.") }
-        let end = inclusiveEnd.map { startOfDay(1, after: $0, in: calendar) } ?? startOfDay(days ?? 2, after: start, in: calendar)
-        guard end <= startOfDay(3660, after: start, in: calendar) else { throw BridgeError("invalid_range", "Use 1 through 3660 days per compatibility query.") }
+        let end = try rangeEnd(start: start, lastDay: endText.map(parse), days: days ?? 2, in: calendar)
         let listing = try BridgeClient.call("calendar.list") as? [String: Any] ?? [:]
         let all = listing["calendars"] as? [[String: Any]] ?? []
         let requested = Set(names.map { $0.lowercased() })
