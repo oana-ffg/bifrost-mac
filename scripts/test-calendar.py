@@ -2,14 +2,11 @@
 """Drive the real compatibility CLI through a private, synthetic bridge."""
 import datetime as dt
 import json
-import os
 from pathlib import Path
-import socket
-import struct
 import subprocess
 import sys
-import tempfile
-import threading
+
+from fake_bridge import FakeBridge, success
 
 
 def timestamp(value):
@@ -23,16 +20,6 @@ def instant(value):
 def overlaps(event, start, end):
     first, last = instant(event["start"]), instant(event["end"])
     return first < end and (last > start or (first == last and first >= start))
-
-
-def read_exact(connection, length):
-    data = b""
-    while len(data) < length:
-        part = connection.recv(length - len(data))
-        if not part:
-            raise EOFError("Incomplete test bridge request")
-        data += part
-    return data
 
 
 binary = str(Path(sys.argv[1]).resolve())
@@ -57,82 +44,47 @@ failures = []
 
 
 def check(name, arguments, first, last, records, expected_queries, expected_error=None):
-    requests, errors = [], []
-    with tempfile.TemporaryDirectory(prefix="bifrost-cli-", dir="/tmp") as directory:
-        home = Path(directory)
-        runtime = home / ".bifrost" / "run"
-        runtime.mkdir(parents=True, mode=0o700)
-        path = str(runtime / "bridge.sock")
-        listener = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-        listener.bind(path)
-        os.chmod(path, 0o600)
-        listener.listen(16)
+    def reply(request):
+        if request["method"] == "calendar.list":
+            return success({"calendars": [{"id": "synthetic", "name": "Synthetic"}]})
+        assert request["method"] == "calendar.events", request
+        params = request["params"]
+        assert params["calendarIDs"] == ["synthetic"]
+        assert params["timezone"] in {"UTC", "GMT"}
+        return success({"events": records if expected_error else sorted(
+            (row for row in records if overlaps(row, instant(params["start"]), instant(params["end"]))),
+            key=lambda row: (instant(row["start"]), row["id"]))})
 
-        def serve():
-            try:
-                while True:
-                    connection, _ = listener.accept()
-                    with connection:
-                        header = connection.recv(4)
-                        if not header:  # Explicit shutdown connection, after the CLI exits.
-                            return
-                        header += read_exact(connection, 4 - len(header))
-                        request = json.loads(read_exact(connection, struct.unpack("!I", header)[0]))
-                        requests.append(request)
-                        if request["method"] == "calendar.list":
-                            result = {"calendars": [{"id": "synthetic", "name": "Synthetic"}]}
-                        else:
-                            assert request["method"] == "calendar.events", request
-                            params = request["params"]
-                            assert params["calendarIDs"] == ["synthetic"]
-                            assert params["timezone"] in {"UTC", "GMT"}
-                            result = {"events": records if expected_error else sorted(
-                                (row for row in records if overlaps(row, instant(params["start"]), instant(params["end"]))),
-                                key=lambda row: (instant(row["start"]), row["id"]))}
-                        payload = json.dumps({"version": 1, "ok": True, "result": result}).encode()
-                        connection.sendall(struct.pack("!I", len(payload)) + payload)
-            except Exception as error:
-                errors.append(error)
-
-        worker = threading.Thread(target=serve, daemon=True)
-        worker.start()
-        environment = dict(os.environ, HOME=directory, CFFIXED_USER_HOME=directory)
-        try:
-            run = subprocess.run([binary, "apple-calendar", "--timezone", "UTC", *arguments],
-                                 env=environment, text=True, capture_output=True, timeout=60)
-        finally:
-            with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as shutdown:
-                shutdown.connect(path)
-            worker.join(timeout=5)
-            listener.close()
-        assert not worker.is_alive(), "Test bridge did not stop"
-        assert not errors, (errors, requests)
-        if expected_error:
-            assert run.returncode == 1, (run.returncode, run.stderr)
-            assert not run.stdout, run.stdout
-            assert run.stderr == f"invalid_response: Calendar occurrence has an invalid {expected_error} time.\n", run.stderr
-            assert [request["method"] for request in requests] == ["calendar.list", "calendar.events"]
-            print(f"{name}: invalid_response preserved", flush=True)
-            return
-        assert run.returncode == 0, (run.returncode, run.stderr)
-        assert not run.stderr, run.stderr
-        output = json.loads(run.stdout)
-        assert output["timezone"] in {"UTC", "GMT"}
-        assert output["calendars"] == ["Synthetic"]
-        assert output["range"]["start"] == first.date().isoformat()
-        assert output["range"]["end"] == (last - day).date().isoformat()
-        for label, start, end, rows in [("range", first, last, output["range"]["events"]),
-                                        ("today", today, today + day, output["today"]),
-                                        ("tomorrow", today + day, today + 2 * day, output["tomorrow"])]:
-            expected = [{key: value for key, value in row.items() if key != "id"}
-                        for row in sorted(records, key=lambda row: (instant(row["start"]), row["id"]))
-                        if overlaps(row, start, end)]
-            assert rows == expected, (name, label, len(rows), len(expected))
-        queries = [request["params"] for request in requests if request["method"] == "calendar.events"]
-        assert sum(request["method"] == "calendar.list" for request in requests) == 1
-        print(f"{name}: {len(queries)} event queries, {len(output['range']['events'])} range rows", flush=True)
-        if len(queries) != expected_queries:
-            failures.append(f"{name}: expected {expected_queries} event queries, got {len(queries)}")
+    with FakeBridge(reply) as bridge:
+        run = subprocess.run([binary, "apple-calendar", "--timezone", "UTC", *arguments],
+                             env=bridge.environment, text=True, capture_output=True, timeout=60)
+    requests = bridge.requests
+    if expected_error:
+        assert run.returncode == 1, (run.returncode, run.stderr)
+        assert not run.stdout, run.stdout
+        assert run.stderr == f"invalid_response: Calendar occurrence has an invalid {expected_error} time.\n", run.stderr
+        assert [request["method"] for request in requests] == ["calendar.list", "calendar.events"]
+        print(f"{name}: invalid_response preserved", flush=True)
+        return
+    assert run.returncode == 0, (run.returncode, run.stderr)
+    assert not run.stderr, run.stderr
+    output = json.loads(run.stdout)
+    assert output["timezone"] in {"UTC", "GMT"}
+    assert output["calendars"] == ["Synthetic"]
+    assert output["range"]["start"] == first.date().isoformat()
+    assert output["range"]["end"] == (last - day).date().isoformat()
+    for label, start, end, rows in [("range", first, last, output["range"]["events"]),
+                                    ("today", today, today + day, output["today"]),
+                                    ("tomorrow", today + day, today + 2 * day, output["tomorrow"])]:
+        expected = [{key: value for key, value in row.items() if key != "id"}
+                    for row in sorted(records, key=lambda row: (instant(row["start"]), row["id"]))
+                    if overlaps(row, start, end)]
+        assert rows == expected, (name, label, len(rows), len(expected))
+    queries = [request["params"] for request in requests if request["method"] == "calendar.events"]
+    assert sum(request["method"] == "calendar.list" for request in requests) == 1
+    print(f"{name}: {len(queries)} event queries, {len(output['range']['events'])} range rows", flush=True)
+    if len(queries) != expected_queries:
+        failures.append(f"{name}: expected {expected_queries} event queries, got {len(queries)}")
 
 
 check("default 2-day range / 10000 occurrences", [], today, today + 2 * day, large, 1)
