@@ -11,6 +11,27 @@ struct LegacyCalendar {
         return formatter.date(from: text)
     }
 
+    /// The first instant of a `yyyy-MM-dd` day. Clock changes at midnight make some days start at 01:00.
+    static func startOfDay(_ text: String, in calendar: Calendar) -> Date? {
+        let day = dayFormatter(calendar)
+        // Strict parsing rejects a day without a midnight. Parse leniently and
+        // let the round trip reject dates that do not exist.
+        day.isLenient = true
+        guard text.range(of: "^[0-9]{4}-[0-9]{2}-[0-9]{2}$", options: .regularExpression) != nil,
+              let date = day.date(from: text), day.string(from: date) == text else { return nil }
+        return calendar.startOfDay(for: date)
+    }
+
+    static func startOfDay(_ days: Int, after date: Date, in calendar: Calendar) -> Date {
+        calendar.startOfDay(for: calendar.date(byAdding: .day, value: days, to: date)!)
+    }
+
+    private static func dayFormatter(_ calendar: Calendar) -> DateFormatter {
+        let day = DateFormatter(); day.locale = Locale(identifier: "en_US_POSIX")
+        day.calendar = calendar; day.timeZone = calendar.timeZone; day.dateFormat = "yyyy-MM-dd"
+        return day
+    }
+
     static func run(_ arguments: [String]) throws {
         var startText: String?, endText: String?, days: Int?, names: [String] = []
         var zone = TimeZone.current, list = false, index = 0
@@ -38,17 +59,17 @@ struct LegacyCalendar {
         }
         guard endText == nil || days == nil else { throw BridgeError("invalid_arguments", "--end and --days are mutually exclusive.") }
         var calendar = Calendar(identifier: .gregorian); calendar.timeZone = zone
-        let day = DateFormatter(); day.locale = Locale(identifier: "en_US_POSIX"); day.calendar = calendar; day.timeZone = zone; day.dateFormat = "yyyy-MM-dd"; day.isLenient = false
+        let day = dayFormatter(calendar)
         func parse(_ text: String) throws -> Date {
-            guard text.range(of: "^[0-9]{4}-[0-9]{2}-[0-9]{2}$", options: .regularExpression) != nil, let date = day.date(from: text), day.string(from: date) == text else { throw BridgeError("invalid_arguments", "Invalid date; expected YYYY-MM-DD.") }
+            guard let date = startOfDay(text, in: calendar) else { throw BridgeError("invalid_arguments", "Invalid date; expected YYYY-MM-DD.") }
             return date
         }
         let now = Date(), today = calendar.startOfDay(for: now)
         let start = try startText.map(parse) ?? today
         let inclusiveEnd = try endText.map(parse)
         guard inclusiveEnd == nil || inclusiveEnd! >= start else { throw BridgeError("invalid_range", "--end must be on or after --start.") }
-        let end = inclusiveEnd.map { calendar.date(byAdding: .day, value: 1, to: $0)! } ?? calendar.date(byAdding: .day, value: days ?? 2, to: start)!
-        guard let length = calendar.dateComponents([.day], from: start, to: end).day, (1...3660).contains(length) else { throw BridgeError("invalid_range", "Use 1 through 3660 days per compatibility query.") }
+        let end = inclusiveEnd.map { startOfDay(1, after: $0, in: calendar) } ?? startOfDay(days ?? 2, after: start, in: calendar)
+        guard end <= startOfDay(3660, after: start, in: calendar) else { throw BridgeError("invalid_range", "Use 1 through 3660 days per compatibility query.") }
         let listing = try BridgeClient.call("calendar.list") as? [String: Any] ?? [:]
         let all = listing["calendars"] as? [[String: Any]] ?? []
         let requested = Set(names.map { $0.lowercased() })
@@ -92,7 +113,7 @@ struct LegacyCalendar {
             }
             return rows(try occurrences(first, last))
         }
-        let tomorrow = calendar.date(byAdding: .day, value: 1, to: today)!, afterTomorrow = calendar.date(byAdding: .day, value: 2, to: today)!
+        let tomorrow = startOfDay(1, after: today, in: calendar), afterTomorrow = startOfDay(2, after: today, in: calendar)
         try output(["timezone": zone.identifier, "now": formatter.string(from: now), "calendars": selectedNames,
                     "range": ["start": day.string(from: start), "end": day.string(from: calendar.date(byAdding: .day, value: -1, to: end)!), "events": rows(range)],
                     "today": try dayRows(today, tomorrow), "tomorrow": try dayRows(tomorrow, afterTomorrow)])
