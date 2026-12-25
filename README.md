@@ -98,7 +98,7 @@ T3 0.1.17 still cannot read Calendar directly. It has the Calendar usage descrip
 
 ## Development
 
-Run `scripts/check` for Swift tests, MCP lifecycle/error tests, tracked-source privacy checks, CLI linkage checks and resource/script validation. `scripts/build` produces the signed app bundle in ignored `dist/`.
+Run `scripts/check` for Swift tests, MCP lifecycle/error tests, preflight and Calendar read tests against a synthetic bridge, tracked-source privacy checks, CLI linkage checks and resource/script validation. `scripts/build` produces the signed app bundle in ignored `dist/`.
 
 CI does not grant TCC permissions or read real calendars. Real-device acceptance checks are in [docs/acceptance.md](docs/acceptance.md). The rationale and boundaries are in [docs/design.md](docs/design.md); the local protocol is in [docs/protocol.md](docs/protocol.md).
 
