@@ -42,6 +42,28 @@ final class LegacyCalendarTests: XCTestCase {
         }
     }
 
+    func testDayRangesFollowClockChangesAtMidnight() throws {
+        let iso = ISO8601DateFormatter()
+        for (name, text, start, end) in [
+            ("Africa/Cairo", "2026-04-24", "2026-04-24T01:00:00+03:00", "2026-04-25T00:00:00+03:00"),
+            ("America/Havana", "2026-03-08", "2026-03-08T01:00:00-04:00", "2026-03-09T00:00:00-04:00"),
+            ("Atlantic/Azores", "2026-10-25", "2026-10-25T00:00:00Z", "2026-10-26T00:00:00-01:00"), // Midnight happens twice.
+            ("Europe/Copenhagen", "2026-03-29", "2026-03-29T00:00:00+01:00", "2026-03-30T00:00:00+02:00")
+        ] {
+            var calendar = Calendar(identifier: .gregorian); calendar.timeZone = try XCTUnwrap(TimeZone(identifier: name))
+            let first = try XCTUnwrap(LegacyCalendar.startOfDay(text, in: calendar), name)
+            XCTAssertEqual(first, iso.date(from: start), name)
+            XCTAssertEqual(try LegacyCalendar.rangeEnd(start: first, lastDay: nil, days: 1, in: calendar), iso.date(from: end), name)
+            XCTAssertEqual(try LegacyCalendar.rangeEnd(start: first, lastDay: first, days: 2, in: calendar), iso.date(from: end), name)
+            let longest = try LegacyCalendar.rangeEnd(start: first, lastDay: nil, days: 3660, in: calendar)
+            XCTAssertThrowsError(try LegacyCalendar.rangeEnd(start: first, lastDay: longest, days: 2, in: calendar), name)
+            XCTAssertThrowsError(try LegacyCalendar.rangeEnd(start: longest, lastDay: first, days: 2, in: calendar), name)
+            for invalid in ["2026-02-30", "2026-13-01", "2026-4-24", text + "T00:00:00Z", ""] {
+                XCTAssertNil(LegacyCalendar.startOfDay(invalid, in: calendar), "\(name): \(invalid)")
+            }
+        }
+    }
+
     func testOccurrenceDatePreservesMalformedInputRejectionAndLegacyLeniency() throws {
         let zone = try XCTUnwrap(TimeZone(identifier: "Europe/Copenhagen"))
         let formatter = ISO8601DateFormatter(); formatter.timeZone = zone
