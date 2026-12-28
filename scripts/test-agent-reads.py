@@ -53,9 +53,12 @@ def check_doctor(name, changes, required, problems):
     probes = ["calendar.events"] if "calendar" in required else []
     assert [request["method"] for request in requests] == ["status", *probes], (name, requests)
 
-    is_error, text, _ = call_tool(replies, "bifrost_doctor", {"require": required})
+    is_error, text, tool_requests = call_tool(replies, "bifrost_doctor", {"require": required})
+    assert [request["method"] for request in tool_requests] == ["status", *probes], (name, tool_requests)
     assert is_error == bool(problems), (name, text)
-    assert json.loads(text.removeprefix("preflight_failed: "))["problems"] == problems, (name, text)
+    assert json.loads(text.removeprefix("preflight_failed: ")) == report, (name, text)
+    if "calendar_probe_failed" in problems:
+        assert report["calendarProbe"]["error"].startswith("calendar_permission:"), report
     print(f"doctor, {name}: {', '.join(problems) or 'healthy'}", flush=True)
 
 
@@ -92,3 +95,15 @@ for method, command, tool, tool_arguments in [
     if tool:
         assert call_tool({method: denied}, tool, tool_arguments)[:2] == (True, message), tool
 print("Event queries reach the app unchanged, and denied reads fail in the CLI and MCP")
+
+run, _ = run_cli({"calendar.list": success({"calendars": []})}, "apple-calendar")
+assert run.returncode == 1 and not run.stdout and run.stderr.startswith("no_calendar_coverage:"), run
+
+# Cairo skips midnight. The printed range still covers exactly that local date.
+date = "2026-04-24"
+run, requests = run_cli(healthy, "apple-calendar", "--timezone", "Africa/Cairo", "--start", date, "--days", "1")
+assert run.returncode == 0 and not run.stderr, run
+assert json.loads(run.stdout)["range"] == {"start": date, "end": date, "events": []}, run
+span = requests[1]["params"]
+assert (span["start"], span["end"]) == ("2026-04-24T01:00:00+03:00", "2026-04-25T00:00:00+03:00"), span
+print("apple-calendar rejects missing coverage and preserves dates across a midnight clock change")
