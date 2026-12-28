@@ -21,7 +21,8 @@ for name in filter(None, paths):
         continue
     if not path.is_file():
         continue
-    text = path.read_text()
+    # Scan binary resources too, preserving any non-UTF-8 bytes.
+    text = path.read_text(encoding="utf-8", errors="surrogateescape")
     for label, pattern in patterns.items():
         if pattern.search(text):
             failures.append(f"{name}: {label}")

@@ -16,7 +16,9 @@ if app.is_symlink():
 if app.exists():
     shutil.rmtree(app)
 (app/'Contents/MacOS').mkdir(parents=True)
+(app/'Contents/Resources').mkdir()
 PY
+cp Resources/Bifrost.icns "$app/Contents/Resources/"
 cp Resources/Info.plist "$app/Contents/Info.plist"
 cp "$binary_dir/BifrostHost" "$app/Contents/MacOS/BifrostHost"
 cp "$binary_dir/bifrost" "$app/Contents/MacOS/bifrost"
