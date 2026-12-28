@@ -3,3 +3,4 @@ dist/
 .DS_Store
 .local/
 *.xcuserstate
+__pycache__/
